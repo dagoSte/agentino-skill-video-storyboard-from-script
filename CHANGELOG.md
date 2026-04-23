@@ -27,6 +27,6 @@ First public release for the Agentino marketplace.
 ### Requires
 
 - Agentino ≥ 1.2.0-rc.1
-- `dagoSte/agentino-skill-video-image-from-prompt` installed
+- `agentino-os/agentino-skill-video-image-from-prompt` installed
 - An OpenAI API key (image generation)
 - A configured LLM provider for `text-synthesis`

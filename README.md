@@ -4,10 +4,10 @@
 
 An Agentino skill that bridges the narration-first and generative sides of the video marketplace:
 1. calls an LLM (via Agentino's `text-synthesis`) to break the script into `shot_count` ordered shots, each with a description and a self-contained image prompt,
-2. calls [`video-image-from-prompt`](https://github.com/dagoSte/agentino-skill-video-image-from-prompt) for every shot in turn,
+2. calls [`video-image-from-prompt`](https://github.com/agentino-os/agentino-skill-video-image-from-prompt) for every shot in turn,
 3. returns a structured storyboard plus a flat list of `image_paths` you can drop directly into a slideshow.
 
-Use it as the "visuals stage" of a fully generative pipeline (see [`script-to-video`](https://github.com/dagoSte/agentino-pipeline-script-to-video)).
+Use it as the "visuals stage" of a fully generative pipeline (see [`script-to-video`](https://github.com/agentino-os/agentino-pipeline-script-to-video)).
 
 ## Install
 
@@ -15,10 +15,10 @@ Requires [Agentino](https://github.com/dagoSte/agentino) ≥ `1.2.0-rc.1`, an Op
 
 ```bash
 # Image generation backend (called N times per run)
-agentino marketplace install dagoSte/agentino-skill-video-image-from-prompt
+agentino marketplace install agentino-os/agentino-skill-video-image-from-prompt
 
 # This skill
-agentino marketplace install dagoSte/agentino-skill-video-storyboard-from-script
+agentino marketplace install agentino-os/agentino-skill-video-storyboard-from-script
 agentino skill show video-storyboard-from-script
 
 export OPENAI_API_KEY=sk-...
@@ -68,6 +68,14 @@ agentino skill exec video-storyboard-from-script --input-json '{
 }
 ```
 
+## Use with agentino run
+
+```bash
+agentino run "break this script into 4 shots and generate images: Agentino is local, no cloud lock-in, automate anything you can describe"
+```
+
+The LLM planner picks this skill on phrases like "break into N shots", "storyboard this script", or "generate scene images for …". The script and shot count come from the prose; image keys are auto-hydrated from `~/.agentino/env`.
+
 ## Inputs
 
 | Input | Type | Default | Description |
@@ -104,7 +112,7 @@ agentino skill exec video-storyboard-from-script --input-json '{
 
 ## Notes on cost
 
-Every run makes **1 LLM call + N image calls** (where N is `shot_count`). Budget scales roughly with `shot_count`. See [`video-image-from-prompt`](https://github.com/dagoSte/agentino-skill-video-image-from-prompt) for per-call pricing hints.
+Every run makes **1 LLM call + N image calls** (where N is `shot_count`). Budget scales roughly with `shot_count`. See [`video-image-from-prompt`](https://github.com/agentino-os/agentino-skill-video-image-from-prompt) for per-call pricing hints.
 
 ## License
 
