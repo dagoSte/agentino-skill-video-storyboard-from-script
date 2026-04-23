@@ -1,0 +1,209 @@
+metadata:
+  name: video-storyboard-from-script
+  version: "1.0.0"
+  description: "Turn a narration script into a visual storyboard: an LLM decomposes it into N shots, then a generative image model renders one illustration per shot. Output is ready to feed video-slideshow."
+  author: Agentino
+  tags:
+    - video
+    - generative
+    - storyboard
+    - llm
+    - ai
+    - marketplace
+  license: MIT
+  homepage: https://github.com/agentino/agentino
+
+spec:
+  input:
+    - name: script
+      type: string
+      description: "Narration script. The LLM reads this whole and plans shots that track the pacing of the narrative."
+      required: true
+    - name: shot_count
+      type: integer
+      description: "How many shots (= slides) to generate. 3 for a very short piece, up to ~12 for a ~2 min video."
+      required: false
+      default: 5
+    - name: style
+      type: string
+      description: "Visual style brief applied to every shot, to keep the storyboard coherent. E.g. 'minimalist 3D illustration, soft pastel palette, natural daylight, no text'."
+      required: false
+      default: "cinematic photography, natural light, shallow depth of field, no text or captions"
+    - name: output_dir
+      type: string
+      description: "Where the generated PNGs are stored. Defaults to <tmpdir>/storyboard-<hash>."
+      required: false
+      default: ""
+    - name: model
+      type: string
+      description: "Image generation model passed to video-image-from-prompt: 'gpt-image-1' | 'dall-e-3'."
+      required: false
+      default: "gpt-image-1"
+    - name: size
+      type: string
+      description: "Image dimensions passed to video-image-from-prompt."
+      required: false
+      default: "1536x1024"
+    - name: quality
+      type: string
+      description: "Image quality passed to video-image-from-prompt."
+      required: false
+      default: "medium"
+    - name: api_key
+      type: string
+      description: "OpenAI API key. Forwarded to every image-gen call; blank reads OPENAI_API_KEY."
+      required: false
+      default: ""
+
+  output:
+    type: object
+    description: "Storyboard result: shots (description + image_prompt + image_path + suggested duration_s), image_paths, total_duration_hint_s, style."
+
+  security:
+    sandbox_level: none
+    network_access: true
+    file_access: read-write
+    allowed_env:
+      - OPENAI_API_KEY
+      - OPENROUTER_API_KEY
+
+  timeout_s: 900.0
+
+  executor:
+    type: python
+    code: |
+      import hashlib
+      import json
+      import re
+      import tempfile
+      from pathlib import Path
+
+      script = (input.get("script") or "").strip()
+      if not script:
+          raise ValueError("'script' must be a non-empty string.")
+      if len(script) > 20_000:
+          raise ValueError(f"'script' exceeds 20k chars ({len(script)}); trim it first.")
+
+      shot_count = int(input.get("shot_count") or 5)
+      if not 1 <= shot_count <= 20:
+          raise ValueError("shot_count must be between 1 and 20.")
+
+      style = (input.get("style") or "cinematic photography").strip()
+      model = (input.get("model") or "gpt-image-1").strip()
+      size = (input.get("size") or "1536x1024").strip()
+      quality = (input.get("quality") or "medium").strip()
+      api_key = (input.get("api_key") or "").strip()
+
+      requested_dir = (input.get("output_dir") or "").strip()
+      if requested_dir:
+          out_dir = Path(requested_dir).expanduser().resolve()
+          out_dir.mkdir(parents=True, exist_ok=True)
+      else:
+          tag = hashlib.sha1(script.encode("utf-8")).hexdigest()[:10]
+          out_dir = Path(tempfile.mkdtemp(prefix=f"storyboard-{tag}-"))
+
+      # Step 1: ask the LLM to decompose the script into shots.
+      plan_prompt = (
+          f"Decompose the following narration script into EXACTLY {shot_count} visual shots "
+          f"for a narrated slideshow. Each shot covers a contiguous slice of the narration, "
+          f"shots are in reading order, and together they span the whole script.\n\n"
+          f"For each shot return an object with:\n"
+          f"  - 'description': one sentence, past-tense, describing what the shot shows.\n"
+          f"  - 'image_prompt': a detailed, self-contained prompt for a text-to-image model. "
+          f"It must bake in the required style: '{style}'. Never include quoted text, UI, or captions.\n"
+          f"  - 'duration_s': suggested seconds on screen (keep the total close to narration pace, "
+          f"typically 3-8s per shot for a script of {len(script.split())} words).\n\n"
+          f"Return STRICT JSON with a single top-level array named 'shots'. "
+          f"No prose, no markdown fences — just the JSON object.\n\n"
+          f"SCRIPT:\n{script}"
+      )
+
+      plan_result = await context.call_skill("text-synthesis", {
+          "topic": plan_prompt,
+          "task": "generate",
+          "format": "json",
+          "max_length": 2000,
+      })
+      if not getattr(plan_result, "success", False):
+          raise RuntimeError(f"text-synthesis failed: {getattr(plan_result, 'error', 'unknown')}")
+
+      raw_text = plan_result.output
+      if isinstance(raw_text, dict):
+          plan_json = raw_text
+      else:
+          text = str(raw_text).strip()
+          # Strip markdown fences if the model ignored the JSON-only instruction.
+          text = re.sub(r"^```(?:json)?", "", text).strip()
+          text = re.sub(r"```$", "", text).strip()
+          try:
+              plan_json = json.loads(text)
+          except json.JSONDecodeError:
+              m = re.search(r"\{.*\}", text, flags=re.S)
+              if not m:
+                  raise RuntimeError(f"LLM returned unparseable shot plan: {text[:300]}")
+              plan_json = json.loads(m.group(0))
+
+      shots_plan = plan_json.get("shots")
+      if not isinstance(shots_plan, list) or not shots_plan:
+          raise RuntimeError(f"Shot plan missing 'shots' list: {plan_json}")
+      if len(shots_plan) != shot_count:
+          # Trim or pad to the requested count (LLM is not always exact).
+          shots_plan = shots_plan[:shot_count]
+          if len(shots_plan) < shot_count:
+              raise RuntimeError(
+                  f"LLM returned only {len(shots_plan)} shots, needed {shot_count}. Retry or lower shot_count."
+              )
+
+      # Step 2: generate an image for every shot.
+      shots = []
+      image_paths = []
+      total_duration = 0.0
+      for idx, shot in enumerate(shots_plan, start=1):
+          if not isinstance(shot, dict):
+              raise RuntimeError(f"Shot {idx} is not an object: {shot!r}")
+          desc = str(shot.get("description") or "").strip()
+          img_prompt = str(shot.get("image_prompt") or desc).strip()
+          if not img_prompt:
+              raise RuntimeError(f"Shot {idx} has no image_prompt or description.")
+          try:
+              duration_s = float(shot.get("duration_s") or 5.0)
+          except (TypeError, ValueError):
+              duration_s = 5.0
+          total_duration += duration_s
+
+          shot_path = out_dir / f"shot-{idx:02d}.png"
+
+          img_input = {
+              "prompt": img_prompt,
+              "output_path": str(shot_path),
+              "model": model,
+              "size": size,
+              "quality": quality,
+          }
+          if api_key:
+              img_input["api_key"] = api_key
+
+          img_result = await context.call_skill("video-image-from-prompt", img_input)
+          if not getattr(img_result, "success", False):
+              raise RuntimeError(
+                  f"Image generation failed on shot {idx}: {getattr(img_result, 'error', 'unknown')}"
+              )
+
+          shots.append({
+              "index": idx,
+              "description": desc,
+              "image_prompt": img_prompt,
+              "image_path": str(shot_path),
+              "duration_s": round(duration_s, 2),
+          })
+          image_paths.append(str(shot_path))
+
+      result = {
+          "shots": shots,
+          "image_paths": image_paths,
+          "total_duration_hint_s": round(total_duration, 2),
+          "style": style,
+          "output_dir": str(out_dir),
+          "model": model,
+          "size": size,
+      }
